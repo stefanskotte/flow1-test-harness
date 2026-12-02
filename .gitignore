@@ -1,0 +1,5 @@
+# per-run logs
+logs/
+
+# packaged copy of this folder
+*.zip

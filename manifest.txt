@@ -1,0 +1,34 @@
+# Flow 1 test harness — step manifest
+#
+# One row per step. Columns are pipe-separated and mirror the case sheet:
+#
+#   phase | system | name | script | args
+#
+#   phase   reset | setup | test   -> executed in that order
+#   system  CLUSTER1 | AUDITCLUSTER | -          -> informational (matches the case's System column)
+#   name    short id, also used for the per-step log filename
+#   script  file under scripts/    -> exit 0 = pass, non-zero = fail
+#   args    passed through verbatim to the script (may be empty)
+#
+# Lines starting with # and blank lines are ignored.
+# Add / reorder / remove steps here — no need to touch run.sh.
+
+# --- reset: purge previous run so the suite is re-runnable -------------------
+reset | -   | reset-environment            | reset_environment.sh        |
+
+# --- setup (Prereq / Oprettelse) --------------------------------------------
+setup | CLUSTER1 | api-access-kafka             | setup_kafka_api.sh          |
+setup | CLUSTER1 | pipeline-logstash            | setup_logstash_pipeline.sh  |
+setup | CLUSTER1 | api-access-elasticsearch     | setup_elasticsearch_api.sh  |
+setup | CLUSTER1 | create-user-kibana-cluster1       | create_kibana_user.sh       | --system CLUSTER1
+setup | AUDITCLUSTER | create-user-kibana-auditcluster       | create_kibana_user.sh       | --system AUDITCLUSTER
+setup | AUDITCLUSTER | onboard-elasticsearch-auditcluster    | onboard_elasticsearch.sh    | --system AUDITCLUSTER
+
+# --- test (Sekvens) ---------------------------------------------------------
+test  | -   | mock-kundedata               | mock_customer_data.sh       | --customers 1,2
+test  | CLUSTER1 | send-kundedata-kafka         | send_to_kafka.sh            | --customers 1,2
+test  | CLUSTER1 | check-kafka-segregation      | check_kafka.sh              | --segregation 1,2
+test  | CLUSTER1 | check-data-elasticsearch     | check_elasticsearch_data.sh |
+test  | CLUSTER1 | check-segregation-es         | check_es_segregation.sh     | --customers 1,2
+test  | CLUSTER1 | check-segregation-kibana     | check_kibana_segregation.sh | --customers 1,2
+test  | AUDITCLUSTER | check-auditdata-auditcluster          | check_audit_auditcluster.sh          | --via kibana
