@@ -1,0 +1,34 @@
+# Flow 1 test harness — step manifest
+#
+# One row per step. Columns are pipe-separated and mirror the case sheet:
+#
+#   phase | system | name | script | args
+#
+#   phase   reset | setup | test   -> executed in that order
+#   system  KSP | CLS | -          -> informational (matches the case's System column)
+#   name    short id, also used for the per-step log filename
+#   script  file under scripts/    -> exit 0 = pass, non-zero = fail
+#   args    passed through verbatim to the script (may be empty)
+#
+# Lines starting with # and blank lines are ignored.
+# Add / reorder / remove steps here — no need to touch run.sh.
+
+# --- reset: purge previous run so the suite is re-runnable -------------------
+reset | -   | reset-environment            | reset_environment.sh        |
+
+# --- setup (Prereq / Oprettelse) --------------------------------------------
+setup | KSP | api-access-kafka             | setup_kafka_api.sh          |
+setup | KSP | pipeline-logstash            | setup_logstash_pipeline.sh  |
+setup | KSP | api-access-elasticsearch     | setup_elasticsearch_api.sh  |
+setup | KSP | create-user-kibana-ksp       | create_kibana_user.sh       | --system KSP
+setup | CLS | create-user-kibana-cls       | create_kibana_user.sh       | --system CLS
+setup | CLS | onboard-elasticsearch-cls    | onboard_elasticsearch.sh    | --system CLS
+
+# --- test (Sekvens) ---------------------------------------------------------
+test  | -   | mock-kundedata               | mock_customer_data.sh       | --customers 1,2
+test  | KSP | send-kundedata-kafka         | send_to_kafka.sh            | --customers 1,2
+test  | KSP | check-kafka-segregation      | check_kafka.sh              | --segregation 1,2
+test  | KSP | check-data-elasticsearch     | check_elasticsearch_data.sh |
+test  | KSP | check-segregation-es         | check_es_segregation.sh     | --customers 1,2
+test  | KSP | check-segregation-kibana     | check_kibana_segregation.sh | --customers 1,2
+test  | CLS | check-auditdata-cls          | check_audit_cls.sh          | --via kibana
