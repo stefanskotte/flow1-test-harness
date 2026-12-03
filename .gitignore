@@ -6,3 +6,6 @@ logs/
 
 # local config with credentials
 .env
+
+# per-customer credentials (Kafka properties, certificates)
+secrets/
