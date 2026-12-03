@@ -27,7 +27,7 @@ setup | AUDITCLUSTER | onboard-elasticsearch-auditcluster    | onboard_elasticse
 # --- test (Sekvens) ---------------------------------------------------------
 test  | -   | mock-kundedata               | mock_customer_data.sh       | --customers 1,2
 test  | CLUSTER1 | send-kundedata-kafka         | send_to_kafka.sh            | --customers 1,2
-test  | CLUSTER1 | check-kafka-segregation      | check_kafka.sh              | --segregation 1,2
+test  | CLUSTER1 | check-kafka-segregation      | check_kafka.sh              | --customers 1,2
 test  | CLUSTER1 | check-data-elasticsearch     | check_elasticsearch_data.sh |
 test  | CLUSTER1 | check-segregation-es         | check_es_segregation.sh     | --customers 1,2
 test  | CLUSTER1 | check-segregation-kibana     | check_kibana_segregation.sh | --customers 1,2
