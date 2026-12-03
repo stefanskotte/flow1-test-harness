@@ -3,3 +3,6 @@ logs/
 
 # packaged copy of this folder
 *.zip
+
+# local config with credentials
+.env
