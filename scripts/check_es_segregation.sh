@@ -29,6 +29,30 @@
 #   CUSTOMER_<n>_USER    native user of customer n,   e.g. CUSTOMER_1_USER=kunde1_user
 #   CUSTOMER_<n>_INDEX   index pattern of customer n, e.g. CUSTOMER_1_INDEX=kunde1-*
 #
+# ---- Setting up the runner user (once, by an admin) -------------------------
+# 1. Create a role that may only impersonate the customer users, and a user with
+#    that role (Dev Tools, or the same requests with curl as an admin):
+#
+#      PUT _security/role/segregation_runner
+#      { "run_as": ["kunde1_user", "kunde2_user"] }
+#
+#      PUT _security/user/segregation_runner
+#      { "password": "<choose one>", "roles": ["segregation_runner"] }
+#
+#    Give the role nothing else: no index privileges, no cluster privileges. A
+#    run_as request is checked against the impersonated user's permissions only,
+#    so anything a check sees comes from the customer's own access.
+#
+# 2. The customer users must be users ElasticSearch can look up itself (native,
+#    file, LDAP or AD). run_as does not work for SAML/OIDC/JWT users; create
+#    test-only native users with the same roles instead.
+#
+# 3. Each customer needs at least one document in its indices, otherwise the
+#    'own-data' check fails (by design: a customer that sees nothing proves nothing).
+#
+# 4. Put the runner's credentials in .env (see .env.example). Add new customer
+#    users to the role's run_as list when you add customers to the test.
+#
 # Contract: exit 0 = all checks passed, 1 = a check failed, 2 = bad config.
 set -o pipefail
 
