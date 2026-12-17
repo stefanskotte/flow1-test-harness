@@ -11,6 +11,7 @@
 #   system  CLUSTER1 | AUDITCLUSTER | -    -> informational
 #   name    short unique id, also the per-step log filename
 #   script  file under scripts/            -> exit 0 = success, 1 = failure, 2 = error
+#           (a path with a / is used as given, e.g. /usr/bin/false)
 #   args    passed through verbatim to the script (may be empty)
 #   expect  optional: true (default) = must succeed, false = must fail (negative test)
 #

@@ -77,7 +77,8 @@ phase | system | name | script | args | expect
 - `phase` — `reset` | `setup` | `test` (executed in that order)
 - `system` — `CLUSTER1` | `AUDITCLUSTER` | `-` (informational; mirrors the case sheet)
 - `name` — short unique id, also the per-step log filename
-- `script` — file under `scripts/`
+- `script` — a file name means a file in `scripts/`; anything with a `/` is used
+  as given: absolute (e.g. `/usr/bin/false`) or relative to the harness folder
 - `args` — passed through verbatim (may be empty)
 - `expect` — optional. `true` (default) = the script must succeed.
   `false` = negative test: the script must fail (non-zero exit) for the step

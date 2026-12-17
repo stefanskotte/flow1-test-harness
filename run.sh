@@ -119,16 +119,25 @@ run_one() {
   local idx="$1"
   local system="${SYSTEMS[$idx]}" name="${NAMES[$idx]}"
   local script="${SCRIPTS[$idx]}" args="${ARGS[$idx]}" expect="${EXPECTS[$idx]}"
-  local path="$SCRIPTS_DIR/$script"
   local logref="logs/$RUN_ID/$name.out"
   local label; printf -v label "%-12s %-36s" "$system" "$name"
 
+  # A bare name is a file in scripts/. Anything with a / is used as given:
+  # absolute (e.g. /usr/bin/false) or relative to the harness folder.
+  local path
+  case "$script" in
+    /*)  path="$script" ;;
+    */*) path="$HERE/$script" ;;
+    *)   path="$SCRIPTS_DIR/$script" ;;
+  esac
+
   if [[ ! -f "$path" ]]; then
     printf "  %s[FAIL]%s %s  %smissing script: %s%s\n" \
-      "$C_BAD" "$C_RST" "$label" "$C_DIM" "$script" "$C_RST"
+      "$C_BAD" "$C_RST" "$label" "$C_DIM" "$path" "$C_RST"
     return 1
   fi
-  [[ -x "$path" ]] || chmod +x "$path"
+  # Make our own step scripts executable; never touch files outside scripts/.
+  if [[ ! -x "$path" && "$path" == "$SCRIPTS_DIR/"* ]]; then chmod +x "$path"; fi
 
   local aa=()
   [[ -n "$args" ]] && read -r -a aa <<< "$args"
