@@ -1,18 +1,13 @@
 # E2E test harness
 
 A small, dependency-free Bash test runner for the logging platform's end-to-end
-test scenarios. It runs the steps of each scenario in order and reports
-pass/fail per step, per scenario and overall.
+test. It runs the steps listed in `manifest.txt` in order and reports pass/fail
+per step and overall.
 
-## Scenarios
-
-| Scenario | Flow | Checks |
-|---|---|---|
-| 1 | Customer 1+2 via Kafka -> Logstash -> Elasticsearch (CLUSTER1) | Data and segregation in Kafka, ES and Kibana; audit data in AUDITCLUSTER |
-| 2 | One customer via Kafka (CLUSTER1) | Data and segregation in Kafka; audit data in AUDITCLUSTER |
-| 3 | Customer 1+2 directly to Elasticsearch (CLUSTER1, no Kafka) | Data, audit, segregation in ES and Kibana; audit data in AUDITCLUSTER |
-
-CLUSTER1 holds customer data, AUDITCLUSTER holds audit data.
+The test sends customer data for customer 1+2 to CLUSTER1, both via Kafka ->
+Logstash and directly to Elasticsearch, and checks the data and the
+segregation between the customers in Kafka, Elasticsearch and Kibana. Audit
+data goes to AUDITCLUSTER and is checked there.
 
 ## Contract
 
@@ -21,21 +16,20 @@ Each step is a script under `scripts/`. The runner's only contract with a script
 - **exit 0 = success, 1 = failure, 2 = error** (bad config, missing tool,
   the check could not run).
 - Whether that counts as a pass depends on the step's `expect` column
-  (see Manifests): by default a step must succeed.
+  (see The manifest): by default a step must succeed.
 - Detailed output goes in the script's own log under `$LOG_DIR`.
 
 The runner exports to every script:
 
-- `SCENARIO` — the scenario number being run
 - `RUN_ID` — timestamp of the run (use it to tag test data)
-- `LOG_DIR` — this scenario's log directory for this run
+- `LOG_DIR` — the log directory for this run
 
 ## Layout
 
 ```
 .
 ├── run.sh            # the runner
-├── manifests/        # one manifest per scenario: scenario1.txt, scenario2.txt, ...
+├── manifest.txt      # the ordered list of steps
 ├── scripts/          # the step scripts
 ├── .env.example      # config template; copy to .env (git-ignored)
 ├── secrets/          # per-customer Kafka logins etc. (git-ignored)
@@ -56,28 +50,25 @@ Tools needed on the machine that runs the harness: `bash`, `curl`, `jq`, and
 ## Running
 
 ```bash
-./run.sh                   # all scenarios, each reset -> setup -> test
-./run.sh --scenario 2      # one scenario
-./run.sh --scenario 1,3    # selected scenarios, in that order
+./run.sh                   # reset -> setup -> test   (full run)
 ./run.sh --no-reset        # skip the reset phase
 ./run.sh --only test       # run one phase only (reset | setup | test)
-./run.sh --keep-going      # continue a scenario even if reset/setup fails
+./run.sh --keep-going      # don't stop if reset/setup fails
 ./run.sh --list            # print the planned steps and exit
 ./run.sh --help
 ```
 
 Exit code is `0` if every step passed, `1` if any failed, `2` for bad input
-(e.g. an unknown scenario). The summary shows a PASS/FAIL line per scenario,
-the failed steps, and the log directory: `logs/<timestamp>/scenarioN/<step>.out`.
+(e.g. a broken manifest). The summary lists the failed steps and the log
+directory: `logs/<timestamp>/<step>.out`.
 
-If a **reset** or **setup** step fails, the rest of that scenario is skipped
-(its test results can't be trusted) and the runner moves on to the next
-scenario. Use `--keep-going` to override.
+If a **reset** or **setup** step fails, the run stops before the test phase
+(test results on a broken environment can't be trusted). Use `--keep-going`
+to override.
 
-## Manifests
+## The manifest
 
-Each `manifests/scenarioN.txt` lists that scenario's steps, one per row,
-pipe-separated:
+`manifest.txt` lists the steps, one per row, pipe-separated:
 
 ```
 phase | system | name | script | args | expect
@@ -85,7 +76,7 @@ phase | system | name | script | args | expect
 
 - `phase` — `reset` | `setup` | `test` (executed in that order)
 - `system` — `CLUSTER1` | `AUDITCLUSTER` | `-` (informational; mirrors the case sheet)
-- `name` — short id, also the per-step log filename
+- `name` — short unique id, also the per-step log filename
 - `script` — file under `scripts/`
 - `args` — passed through verbatim (may be empty)
 - `expect` — optional. `true` (default) = the script must succeed.
@@ -110,19 +101,17 @@ Do **not** use `false` with the `check_*_segregation.sh` / `check_kafka.sh`
 scripts: they already pass when access is refused, and their exit 1 means
 "a leak was found".
 
-Steps are added, removed or reordered by editing the manifest. A new scenario
-is added by creating `manifests/scenario4.txt`; `run.sh` picks it up
-automatically.
+Steps are added, removed or reordered by editing the manifest; `run.sh`
+doesn't change. Step names must be unique (the runner stops if one repeats).
 
 ## Re-runnability
 
-The test must be runnable several times in a row without errors. Each scenario
+The test must be runnable several times in a row without errors. The run
 starts with a **reset** step that cleans up the previous run.
 
 > For this to hold, `scripts/reset_environment.sh` must really purge — the
 > ES test indices for the test customers, Kafka test data and any Kibana
-> users / index patterns created during setup. It gets `SCENARIO`, so it can
-> clean up only what that scenario creates.
+> users / index patterns created during setup.
 >
 > Empty the customers' Kafka topics rather than deleting them: `check_kafka.sh`
 > needs each topic to exist (empty is fine). Also remove what the segregation

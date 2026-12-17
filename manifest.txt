@@ -1,23 +1,41 @@
-# Scenario 1 — kunde 1+2 via Kafka -> Logstash -> Elasticsearch (CLUSTER1), audit -> AUDITCLUSTER
-# Columns: phase | system | name | script | args | expect
-#   phase   reset | setup | test   (run in that order)
-#   system  CLUSTER1 | AUDITCLUSTER | -  (informational, matches the case sheet)
-#   script  file under scripts/    (exit 0 = success, non-zero = failure)
+# E2E test harness — step manifest
+#
+# Customer data for kunde 1+2 goes to CLUSTER1 both via Kafka -> Logstash and
+# directly to Elasticsearch; audit data goes to AUDITCLUSTER.
+#
+# One row per step, pipe-separated:
+#
+#   phase | system | name | script | args | expect
+#
+#   phase   reset | setup | test          -> executed in that order
+#   system  CLUSTER1 | AUDITCLUSTER | -    -> informational
+#   name    short unique id, also the per-step log filename
+#   script  file under scripts/            -> exit 0 = success, 1 = failure, 2 = error
+#   args    passed through verbatim to the script (may be empty)
 #   expect  optional: true (default) = must succeed, false = must fail (negative test)
-# The runner exports SCENARIO, RUN_ID and LOG_DIR to every script.
+#
+# Lines starting with # and blank lines are ignored.
+# The runner exports RUN_ID and LOG_DIR to every script.
 
+# --- reset: purge previous run so the suite is re-runnable -------------------
 reset | -            | reset-environment                    | reset_environment.sh        |
 
+# --- setup -------------------------------------------------------------------
 setup | CLUSTER1     | api-access-kafka                     | setup_kafka_api.sh          |
 setup | CLUSTER1     | pipeline-logstash                    | setup_logstash_pipeline.sh  |
 setup | CLUSTER1     | api-access-elasticsearch             | setup_elasticsearch_api.sh  |
 setup | CLUSTER1     | create-user-kibana-cluster1          | create_kibana_user.sh       | --system CLUSTER1
+setup | CLUSTER1     | onboard-kunde-kibana                 | onboard_kibana_customer.sh  | --system CLUSTER1
 setup | AUDITCLUSTER | create-user-kibana-auditcluster      | create_kibana_user.sh       | --system AUDITCLUSTER
 setup | AUDITCLUSTER | onboard-elasticsearch-auditcluster   | onboard_elasticsearch.sh    | --system AUDITCLUSTER
+setup | AUDITCLUSTER | create-index-pattern-auditcluster    | create_index_pattern.sh     | --system AUDITCLUSTER
 
+# --- test --------------------------------------------------------------------
 test  | -            | mock-kundedata                       | mock_customer_data.sh       | --customers 1,2
 test  | CLUSTER1     | send-kundedata-kafka                 | send_to_kafka.sh            | --customers 1,2
+test  | CLUSTER1     | send-kundedata-es                    | send_to_elasticsearch.sh    | --customers 1,2
 test  | CLUSTER1     | check-kafka-segregation              | check_kafka.sh              | --customers 1,2
+test  | CLUSTER1     | check-data-es                        | check_elasticsearch_data.sh |
 test  | CLUSTER1     | check-data-audit-es                  | check_elasticsearch_data.sh | --include-audit
 test  | CLUSTER1     | check-segregation-es                 | check_es_segregation.sh     | --customers 1,2
 test  | CLUSTER1     | check-segregation-kibana             | check_kibana_segregation.sh | --customers 1,2
