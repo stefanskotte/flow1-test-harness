@@ -96,11 +96,19 @@ phase | system | name | script | args | expect
   Exit 2 from a script is never a pass, not even with `false`: a check that
   could not run proves nothing.
 
-Example of a negative test (note the empty args column):
+Only use `false` with a script whose exit 1 means exactly the thing you expect
+to fail, and which exits 2 for everything else (system unreachable, login
+failed, missing data). Otherwise an outage would show up as a passing negative
+test. Example, with a hypothetical script that exits 1 only when the broker
+refuses the write:
 
 ```
-test | CLUSTER1 | kunde1-cannot-read-kunde2 | check_es_segregation.sh | --as 1 --read 2 | false
+test | CLUSTER1 | kunde1-cannot-write-kunde2 | write_topic.sh | --as 1 --topic kunde2-data | false
 ```
+
+Do **not** use `false` with the `check_*_segregation.sh` / `check_kafka.sh`
+scripts: they already pass when access is refused, and their exit 1 means
+"a leak was found".
 
 Steps are added, removed or reordered by editing the manifest. A new scenario
 is added by creating `manifests/scenario4.txt`; `run.sh` picks it up
@@ -112,16 +120,23 @@ The test must be runnable several times in a row without errors. Each scenario
 starts with a **reset** step that cleans up the previous run.
 
 > For this to hold, `scripts/reset_environment.sh` must really purge — the
-> ES test indices for the test customers, Kafka test data (topic or consumer
-> offsets) and any Kibana users / index patterns created during setup. It gets
-> `SCENARIO`, so it can clean up only what that scenario creates.
+> ES test indices for the test customers, Kafka test data and any Kibana
+> users / index patterns created during setup. It gets `SCENARIO`, so it can
+> clean up only what that scenario creates.
+>
+> Empty the customers' Kafka topics rather than deleting them: `check_kafka.sh`
+> needs each topic to exist (empty is fine). Also remove what the segregation
+> checks leave behind when they find a leak: ES documents and Kibana data views
+> marked `segregation_test`.
 
 ## Status
 
 Implemented: `check_es_segregation.sh`, `check_kibana_segregation.sh` and
 `check_kafka.sh`. Each tests both directions for every pair of customers
 (customer A sees its own data, and is refused customer B's), so they run with
-`expect` left at true.
+`expect` left at true. They exit 0 when segregation holds, 1 when they find a
+leak, and 2 when they could not test (bad config, system unreachable, login
+failed, missing test data).
 
 The other `scripts/*.sh` files are still **stubs** that log and exit 0.
 Replace each with the real implementation; the runner and manifests don't

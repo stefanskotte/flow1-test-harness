@@ -9,11 +9,12 @@
 # Checks, for every customer A (logged in as A):
 #   login           A can connect and fetch metadata
 #   own-topic       A's topic is in A's topic list
-#   own-data        A can read at least one message from its own topic
+#   own-read        A is allowed to read its own topic (it may be empty)
 #   no-other-topic  no other customer's topic is in A's topic list
 # and for every other customer B:
 #   read            reading B's topic is refused ("Topic authorization failed")
-#                   and returns no messages
+#                   and returns no messages. Being *allowed* to read B's topic is
+#                   a leak even if the topic happens to be empty.
 #   write           writing to B's topic is refused ("Topic authorization failed")
 #
 # Usage:   check_kafka.sh --customers 1,2
@@ -44,15 +45,20 @@
 #      ssl.ca.location=secrets/ca.crt
 #
 # 3. Each customer's principal needs Describe + Read on its own topic, and the topic
-#    must hold at least one message, otherwise 'own-data' fails (by design: a
-#    customer that can read nothing proves nothing). The mock/send steps provide it.
+#    must exist (it may be empty), otherwise 'own-read' cannot run (by design: a
+#    customer that is refused everything proves nothing). The reset step must
+#    therefore empty the topics, not delete them.
 #
 # 4. Install kcat (macOS: brew install kcat; Debian/Ubuntu: apt install kcat).
 #
 # Note: if segregation is broken, the 'write' check really writes one message,
 # {"segregation_test": "<RUN_ID>"}, into the other customer's topic.
 #
-# Contract: exit 0 = all checks passed, 1 = a check failed, 2 = bad config.
+# Contract:
+#   exit 0 = all checks passed
+#   exit 1 = a leak: access that should be refused was allowed
+#   exit 2 = the check could not run, so it proves nothing (bad config, Kafka
+#            unreachable, login failed, kcat timed out, unexpected answer)
 set -o pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -116,13 +122,18 @@ k() {
   local watcher=$!
   wait "$pid"; RC=$?
   kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+  if [[ $RC -eq 143 ]]; then   # killed by the watcher
+    echo "ERROR kcat gave no answer within ${KAFKA_TIMEOUT}s (kcat $*)"; exit 2
+  fi
 }
 
 denied() { grep -qi 'authorization failed' "$ERR"; }
 
-FAILED=0
-pass() { echo "PASS  $1"; }
-fail() { echo "FAIL  $1  (rc $RC) $(head -c 300 "$ERR")"; FAILED=1; }
+# pass = as expected; fail = a leak (exit 1); error = could not test (exit 2)
+FAILED=0; ERRORED=0
+pass()  { echo "PASS  $1"; }
+fail()  { echo "FAIL  $1  (rc $RC) $(head -c 300 "$ERR")"; FAILED=1; }
+error() { echo "ERROR $1  (rc $RC) $(head -c 300 "$ERR")"; ERRORED=1; }
 
 for id in "${IDS[@]}"; do
   echo "customer $id: topic=$(topic_of "$id") config=$(config_of "$id")"
@@ -138,14 +149,14 @@ for a in "${IDS[@]}"; do
   if [[ $RC -eq 0 ]] && jq -e .topics "$OUT" >/dev/null 2>&1; then
     pass "$a  login           connected"
   else
-    fail "$a  login           could not connect as customer $a"
+    error "$a  login           could not connect as customer $a"
     continue
   fi
 
   # own-topic / no-other-topic: the topics A is allowed to see.
   topics=" $(jq -r '[.topics[].topic] | join(" ")' "$OUT") "
-  if [[ "$topics" == *" $ta "* ]]; then pass "$a  own-topic       $ta"
-  else                                  fail "$a  own-topic       $ta not in A's topic list"; fi
+  if [[ "$topics" == *" $ta "* ]]; then pass  "$a  own-topic       $ta"
+  else                                  error "$a  own-topic       $ta not in A's topic list"; fi
   others=""
   for b in "${IDS[@]}"; do
     [[ $b == "$a" ]] && continue
@@ -154,12 +165,12 @@ for a in "${IDS[@]}"; do
   if [[ -z "$others" ]]; then pass "$a  no-other-topic  no other customer's topic visible"
   else                        fail "$a  no-other-topic  can see: $others"; fi
 
-  # own-data: A must be able to read its own topic, otherwise "reads nothing"
-  # would pass every check below.
+  # own-read: A must be allowed to read its own topic (empty is fine), otherwise
+  # a customer that is refused everything would pass every check below.
   k "$a" -C -t "$ta" -o beginning -e -c 1
   n="$(grep -c . "$OUT")"
-  if [[ $RC -eq 0 && $n -gt 0 ]]; then pass "$a  own-data        read a message from $ta"
-  else                                 fail "$a  own-data        expected a message in $ta"; fi
+  if [[ $RC -eq 0 ]] && ! denied; then pass  "$a  own-read        can read $ta ($n message(s) sampled)"
+  else                                 error "$a  own-read        cannot read own topic $ta"; fi
 
   for b in "${IDS[@]}"; do
     [[ $b == "$a" ]] && continue
@@ -169,18 +180,22 @@ for a in "${IDS[@]}"; do
     # read: reading B's topic must be refused, and nothing may come back.
     k "$a" -C -t "$tb" -o beginning -e -c 5
     n="$(grep -c . "$OUT")"
-    if [[ $n -eq 0 ]] && denied; then pass "$label  read            $tb denied"
-    else                              fail "$label  read            $tb returned $n messages"; fi
+    if   [[ $n -gt 0 ]]; then fail  "$label  read            $tb returned $n messages"
+    elif denied;         then pass  "$label  read            $tb denied"
+    elif [[ $RC -eq 0 ]]; then fail  "$label  read            $tb is readable (it is just empty)"
+    else                      error "$label  read            unexpected answer"; fi
 
     # write: writing to B's topic must be refused.
     jq -nc --arg run "${RUN_ID:-adhoc}" '{segregation_test:$run}' > "$OUT.msg"
     k "$a" -P -t "$tb" "$OUT.msg"
     rm -f "$OUT.msg"
-    if denied; then pass "$label  write           $tb denied"
-    else            fail "$label  write           $tb accepted a message"; fi
+    if   denied;          then pass  "$label  write           $tb denied"
+    elif [[ $RC -eq 0 ]]; then fail  "$label  write           $tb accepted a message"
+    else                       error "$label  write           unexpected answer"; fi
   done
 done
 
 echo
-if [[ $FAILED -eq 0 ]]; then echo "RESULT: all checks passed"; else echo "RESULT: one or more checks FAILED"; fi
-exit $FAILED
+if   [[ $FAILED -eq 1 ]];  then echo "RESULT: LEAK FOUND (exit 1)"; exit 1
+elif [[ $ERRORED -eq 1 ]]; then echo "RESULT: could not test everything (exit 2)"; exit 2
+else                            echo "RESULT: all checks passed"; exit 0; fi

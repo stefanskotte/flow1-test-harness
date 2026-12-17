@@ -1,18 +1,18 @@
 # Scenario 2 — én kunde via Kafka (CLUSTER1), audit -> AUDITCLUSTER
 # Columns: phase | system | name | script | args | expect
 #   phase   reset | setup | test   (run in that order)
-#   system  CLUSTER1 | AUDITCLUSTER | -          (informational, matches the case sheet)
+#   system  CLUSTER1 | AUDITCLUSTER | -  (informational, matches the case sheet)
 #   script  file under scripts/    (exit 0 = success, non-zero = failure)
 #   expect  optional: true (default) = must succeed, false = must fail (negative test)
 # The runner exports SCENARIO, RUN_ID and LOG_DIR to every script.
 
-reset | -   | reset-environment            | reset_environment.sh        |
+reset | -            | reset-environment                    | reset_environment.sh        |
 
-setup | CLUSTER1 | api-access-kafka             | setup_kafka_api.sh          |
-setup | CLUSTER1 | pipeline-logstash            | setup_logstash_pipeline.sh  |
-setup | AUDITCLUSTER | create-index-pattern-auditcluster     | create_index_pattern.sh     | --system AUDITCLUSTER
+setup | CLUSTER1     | api-access-kafka                     | setup_kafka_api.sh          |
+setup | CLUSTER1     | pipeline-logstash                    | setup_logstash_pipeline.sh  |
+setup | AUDITCLUSTER | create-index-pattern-auditcluster    | create_index_pattern.sh     | --system AUDITCLUSTER
 
-test  | CLUSTER1 | mock-kundedata               | mock_customer_data.sh       | --customers 1
-test  | CLUSTER1 | send-kundedata-kafka         | send_to_kafka.sh            | --customers 1
-test  | CLUSTER1 | check-kafka-segregation      | check_kafka.sh              | --customers 1,2
-test  | AUDITCLUSTER | check-auditdata-auditcluster          | check_audit_auditcluster.sh          | --via kibana
+test  | CLUSTER1     | mock-kundedata                       | mock_customer_data.sh       | --customers 1
+test  | CLUSTER1     | send-kundedata-kafka                 | send_to_kafka.sh            | --customers 1
+test  | CLUSTER1     | check-kafka-segregation              | check_kafka.sh              | --customers 1,2
+test  | AUDITCLUSTER | check-auditdata-auditcluster         | check_audit_auditcluster.sh | --via kibana

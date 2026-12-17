@@ -53,7 +53,11 @@
 # 4. Put the runner's credentials in .env (see .env.example). Add new customer
 #    users to the role's run_as list when you add customers to the test.
 #
-# Contract: exit 0 = all checks passed, 1 = a check failed, 2 = bad config.
+# Contract:
+#   exit 0 = all checks passed
+#   exit 1 = a leak: access that should be refused was allowed
+#   exit 2 = the check could not run, so it proves nothing (bad config, ES
+#            unreachable, impersonation failed, missing test data, unexpected answer)
 set -o pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -109,14 +113,17 @@ es() {
   [[ -n "${ES_CACERT:-}" ]] && args+=(--cacert "$ES_CACERT")
   [[ -n "$body" ]] && args+=(-d "$body")
   STATUS="$(curl "${args[@]}" "$ES_URL$path")"
+  if [[ $STATUS == 000 ]]; then echo "ERROR cannot reach $ES_URL"; exit 2; fi
 }
 
 # jqr <filter>: read a value from the last response (empty if not JSON)
 jqr() { jq -r "$1" "$RESP" 2>/dev/null; }
 
-FAILED=0
-pass() { echo "PASS  $1"; }
-fail() { echo "FAIL  $1  (HTTP $STATUS) $(head -c 300 "$RESP")"; FAILED=1; }
+# pass = as expected; fail = a leak (exit 1); error = could not test (exit 2)
+FAILED=0; ERRORED=0
+pass()  { echo "PASS  $1"; }
+fail()  { echo "FAIL  $1  (HTTP $STATUS) $(head -c 300 "$RESP")"; FAILED=1; }
+error() { echo "ERROR $1  (HTTP $STATUS) $(head -c 300 "$RESP")"; ERRORED=1; }
 
 # ---- find one concrete index (or data stream) per customer -----------------
 # Resolved as the customer itself, so we test against a name that really exists.
@@ -137,7 +144,7 @@ for a in "${IDS[@]}"; do
   if [[ $STATUS == 200 && "$(jqr .username)" == "$ua" ]]; then
     pass "$a  auth            runs as $ua"
   else
-    fail "$a  auth            could not run as $ua"
+    error "$a  auth            could not run as $ua"
     continue
   fi
 
@@ -147,7 +154,7 @@ for a in "${IDS[@]}"; do
   if [[ $STATUS == 200 && $n -gt 0 ]]; then
     pass "$a  own-data        $n docs in $pa"
   else
-    fail "$a  own-data        expected docs in $pa"
+    error "$a  own-data        expected docs in $pa"
   fi
 
   # only-own: every index A can search must match A's own pattern.
@@ -161,7 +168,7 @@ for a in "${IDS[@]}"; do
     if [[ -z "$foreign" ]]; then pass "$a  only-own        all visible data is in $pa"
     else                         fail "$a  only-own        can see foreign indices: $foreign"; fi
   else
-    fail "$a  only-own        search on * failed"
+    error "$a  only-own        search on * failed"
   fi
 
   for b in "${IDS[@]}"; do
@@ -173,18 +180,20 @@ for a in "${IDS[@]}"; do
     if [[ -n "$tb" ]]; then
       # search-direct: naming B's index explicitly must be refused.
       es "$ua" POST "/$tb/_search" '{"size":0}'
-      if [[ $STATUS == 403 ]]; then pass "$label  search-direct   $tb denied"
-      else                          fail "$label  search-direct   $tb should be 403"; fi
+      if   [[ $STATUS == 403 ]];  then pass  "$label  search-direct   $tb denied"
+      elif [[ $STATUS == 2?? ]]; then fail  "$label  search-direct   $tb should be 403"
+      else                            error "$label  search-direct   unexpected answer"; fi
 
       # write: A must not be able to put data into B's index.
       doc="$(jq -nc --arg ts "$(date -u +%FT%TZ)" --arg run "${RUN_ID:-adhoc}" \
              '{"@timestamp":$ts, "segregation_test":$run}')"
       es "$ua" POST "/$tb/_doc" "$doc"
-      if [[ $STATUS == 403 ]]; then pass "$label  write           $tb denied"
-      else                          fail "$label  write           $tb should be 403"; fi
+      if   [[ $STATUS == 403 ]];  then pass  "$label  write           $tb denied"
+      elif [[ $STATUS == 2?? ]]; then fail  "$label  write           $tb should be 403"
+      else                            error "$label  write           unexpected answer"; fi
     else
       STATUS="-"; : > "$RESP"
-      fail "$label  search-direct   no index found for customer $b — cannot test"
+      error "$label  search-direct   no index found for customer $b — cannot test"
     fi
 
     # search-pattern: a wildcard over B's indices must find nothing.
@@ -192,12 +201,14 @@ for a in "${IDS[@]}"; do
     hits="$(jqr '.hits.total.value // 0')"
     if [[ ( $STATUS == 200 && $hits -eq 0 ) || $STATUS == 403 || $STATUS == 404 ]]; then
       pass "$label  search-pattern  $pb finds nothing"
-    else
+    elif [[ $STATUS == 200 ]]; then
       fail "$label  search-pattern  $pb returned $hits hits"
+    else
+      error "$label  search-pattern  unexpected answer"
     fi
 
     # esql: ES|QL over B's pattern must return no rows. When A has no access,
-    # ES answers 400 "Unknown index"; any other 400 (e.g. a bad query) is a fail.
+    # ES answers 400 "Unknown index"; any other 400 (e.g. a bad query) is an error.
     es "$ua" POST "/_query" "$(jq -nc --arg q "FROM $pb | STATS n = COUNT(*)" '{query:$q}')"
     rows="$(jqr '.values[0][0] // 0')"
     denied=0
@@ -205,12 +216,15 @@ for a in "${IDS[@]}"; do
     [[ $STATUS == 400 ]] && grep -q 'Unknown index' "$RESP" && denied=1
     if [[ ( $STATUS == 200 && $rows -eq 0 ) || $denied -eq 1 ]]; then
       pass "$label  esql            FROM $pb finds nothing"
-    else
+    elif [[ $STATUS == 200 ]]; then
       fail "$label  esql            FROM $pb returned $rows rows"
+    else
+      error "$label  esql            unexpected answer"
     fi
   done
 done
 
 echo
-if [[ $FAILED -eq 0 ]]; then echo "RESULT: all checks passed"; else echo "RESULT: one or more checks FAILED"; fi
-exit $FAILED
+if   [[ $FAILED -eq 1 ]];  then echo "RESULT: LEAK FOUND (exit 1)"; exit 1
+elif [[ $ERRORED -eq 1 ]]; then echo "RESULT: could not test everything (exit 2)"; exit 2
+else                            echo "RESULT: all checks passed"; exit 0; fi

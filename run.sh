@@ -93,7 +93,7 @@ load_manifest() {
     [[ "$c_phase" =~ ^[[:space:]]*# ]] && continue
     [[ -z "$(trim "$c_phase")" ]]      && continue
     exp="$(trim "${c_expect:-}")"
-    exp="${exp,,}"
+    exp="$(printf '%s' "$exp" | tr '[:upper:]' '[:lower:]')"   # not ${exp,,}: Bash 3.2 (macOS) lacks it
     case "$exp" in
       ""|true) exp=true ;;
       false)   exp=false ;;
@@ -119,9 +119,9 @@ if [[ $LIST_ONLY -eq 1 ]]; then
   for s in "${SCENARIO_LIST[@]}"; do
     load_manifest "$MANIFEST_DIR/scenario$s.txt"
     printf "\nScenario %s\n" "$s"
-    printf "  %-6s %-4s %-28s %-6s %s\n" "PHASE" "SYS" "NAME" "EXPECT" "SCRIPT [args]"
+    printf "  %-6s %-12s %-36s %-6s %s\n" "PHASE" "SYS" "NAME" "EXPECT" "SCRIPT [args]"
     for i in "${!PHASES[@]}"; do
-      printf "  %-6s %-4s %-28s %-6s %s %s\n" \
+      printf "  %-6s %-12s %-36s %-6s %s %s\n" \
         "${PHASES[$i]}" "${SYSTEMS[$i]}" "${NAMES[$i]}" "${EXPECTS[$i]}" "${SCRIPTS[$i]}" "${ARGS[$i]}"
     done
   done
@@ -134,7 +134,7 @@ run_one() {
   local system="${SYSTEMS[$idx]}" name="${NAMES[$idx]}"
   local script="${SCRIPTS[$idx]}" args="${ARGS[$idx]}" expect="${EXPECTS[$idx]}"
   local path="$SCRIPTS_DIR/$script"
-  local label; printf -v label "%-4s %-28s" "$system" "$name"
+  local label; printf -v label "%-12s %-36s" "$system" "$name"
 
   if [[ ! -f "$path" ]]; then
     printf "  %s[FAIL]%s %s  %smissing script: %s%s\n" \

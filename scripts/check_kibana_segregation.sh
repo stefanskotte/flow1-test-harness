@@ -62,7 +62,11 @@
 #    the customer's data view). Otherwise 'own-objects' fails and 'object-direct'
 #    has nothing to test against.
 #
-# Contract: exit 0 = all checks passed, 1 = a check failed, 2 = bad config.
+# Contract:
+#   exit 0 = all checks passed
+#   exit 1 = a leak: access that should be refused was allowed
+#   exit 2 = the check could not run, so it proves nothing (bad config, Kibana
+#            unreachable, impersonation failed, missing test data, unexpected answer)
 set -o pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -123,14 +127,17 @@ kb() {
   [[ -n "${KIBANA_CACERT:-}" ]] && args+=(--cacert "$KIBANA_CACERT")
   [[ -n "$body" ]] && args+=(-d "$body")
   STATUS="$(curl "${args[@]}" "$KIBANA_URL$path")"
+  if [[ $STATUS == 000 ]]; then echo "ERROR cannot reach $KIBANA_URL"; exit 2; fi
 }
 
 # jqr <filter>: read a value from the last response (empty if not JSON)
 jqr() { jq -r "$1" "$RESP" 2>/dev/null; }
 
-FAILED=0
-pass() { echo "PASS  $1"; }
-fail() { echo "FAIL  $1  (HTTP $STATUS) $(head -c 300 "$RESP")"; FAILED=1; }
+# pass = as expected; fail = a leak (exit 1); error = could not test (exit 2)
+FAILED=0; ERRORED=0
+pass()  { echo "PASS  $1"; }
+fail()  { echo "FAIL  $1  (HTTP $STATUS) $(head -c 300 "$RESP")"; FAILED=1; }
+error() { echo "ERROR $1  (HTTP $STATUS) $(head -c 300 "$RESP")"; ERRORED=1; }
 
 # ---- find one saved object per customer -------------------------------------
 # Looked up as the customer itself, so we test against an object that really
@@ -156,7 +163,7 @@ for a in "${IDS[@]}"; do
   else
     [[ "$who" == "$ES_RUNNER_USER" ]] && \
       echo "      hint: Kibana ignores es-security-runas-user; see setup step 2 in this script"
-    fail "$a  auth            could not run as $ua (Kibana sees: ${who:-?})"
+    error "$a  auth            could not run as $ua (Kibana sees: ${who:-?})"
     continue
   fi
 
@@ -165,8 +172,8 @@ for a in "${IDS[@]}"; do
   if [[ $STATUS == 200 ]]; then
     spaces=" $(jqr '[.[].id] | join(" ")') "
     echo "      $a sees spaces:${spaces}"
-    if [[ "$spaces" == *" $sa "* ]]; then pass "$a  own-space       $sa"
-    else                                  fail "$a  own-space       $sa not in A's space list"; fi
+    if [[ "$spaces" == *" $sa "* ]]; then pass  "$a  own-space       $sa"
+    else                                  error "$a  own-space       $sa not in A's space list"; fi
     others=""
     for b in "${IDS[@]}"; do
       [[ $b == "$a" ]] && continue
@@ -175,7 +182,7 @@ for a in "${IDS[@]}"; do
     if [[ -z "$others" ]]; then pass "$a  no-other-space  no other customer's space visible"
     else                        fail "$a  no-other-space  can see: $others"; fi
   else
-    fail "$a  own-space       listing spaces failed"
+    error "$a  own-space       listing spaces failed"
   fi
 
   # own-objects: A must see something in its own space, otherwise "sees nothing"
@@ -185,7 +192,7 @@ for a in "${IDS[@]}"; do
   if [[ $STATUS == 200 && $n -gt 0 ]]; then
     pass "$a  own-objects     $n saved objects in $sa"
   else
-    fail "$a  own-objects     expected saved objects in $sa"
+    error "$a  own-objects     expected saved objects in $sa"
   fi
 
   for b in "${IDS[@]}"; do
@@ -196,37 +203,43 @@ for a in "${IDS[@]}"; do
 
     # space-direct: opening B's space by id must be refused.
     kb "$ua" GET "/api/spaces/space/$sb"
-    if [[ $STATUS == 403 || $STATUS == 404 ]]; then pass "$label  space-direct    $sb denied"
-    else                                            fail "$label  space-direct    $sb should be 403"; fi
+    if   [[ $STATUS == 403 || $STATUS == 404 ]]; then pass  "$label  space-direct    $sb denied"
+    elif [[ $STATUS == 200 ]];                   then fail  "$label  space-direct    $sb should be 403"
+    else                                              error "$label  space-direct    unexpected answer"; fi
 
     # objects-find: listing saved objects in B's space must find nothing.
     kb "$ua" GET "/s/$sb/api/saved_objects/_find?$TYPES&per_page=1"
     n="$(jqr '.total // 0')"
     if [[ ( $STATUS == 200 && $n -eq 0 ) || $STATUS == 403 || $STATUS == 404 ]]; then
       pass "$label  objects-find    nothing visible in $sb"
-    else
+    elif [[ $STATUS == 200 ]]; then
       fail "$label  objects-find    $n saved objects visible in $sb"
+    else
+      error "$label  objects-find    unexpected answer"
     fi
 
     # object-direct: fetching one of B's saved objects by id must be refused.
     if [[ -n "$ob" ]]; then
       kb "$ua" GET "/s/$sb/api/saved_objects/$ob"
-      if [[ $STATUS == 403 || $STATUS == 404 ]]; then pass "$label  object-direct   $ob denied"
-      else                                            fail "$label  object-direct   $ob should be 403"; fi
+      if   [[ $STATUS == 403 || $STATUS == 404 ]]; then pass  "$label  object-direct   $ob denied"
+      elif [[ $STATUS == 200 ]];                   then fail  "$label  object-direct   $ob should be 403"
+      else                                              error "$label  object-direct   unexpected answer"; fi
     else
       STATUS="-"; : > "$RESP"
-      fail "$label  object-direct   no saved object found in $sb — cannot test"
+      error "$label  object-direct   no saved object found in $sb — cannot test"
     fi
 
     # write: creating a data view in B's space must be refused.
     body="$(jq -nc --arg run "${RUN_ID:-adhoc}" \
             '{data_view:{title:"segregation-test-*", name:("segregation_test " + $run)}}')"
     kb "$ua" POST "/s/$sb/api/data_views/data_view" "$body"
-    if [[ $STATUS == 403 ]]; then pass "$label  write           creating in $sb denied"
-    else                          fail "$label  write           creating in $sb should be 403"; fi
+    if   [[ $STATUS == 403 ]];  then pass  "$label  write           creating in $sb denied"
+    elif [[ $STATUS == 2?? ]]; then fail  "$label  write           creating in $sb should be 403"
+    else                            error "$label  write           unexpected answer"; fi
   done
 done
 
 echo
-if [[ $FAILED -eq 0 ]]; then echo "RESULT: all checks passed"; else echo "RESULT: one or more checks FAILED"; fi
-exit $FAILED
+if   [[ $FAILED -eq 1 ]];  then echo "RESULT: LEAK FOUND (exit 1)"; exit 1
+elif [[ $ERRORED -eq 1 ]]; then echo "RESULT: could not test everything (exit 2)"; exit 2
+else                            echo "RESULT: all checks passed"; exit 0; fi
